@@ -1,0 +1,17 @@
+# Internal-only HTTP reverse proxy for the Mattermost gateway.
+# DNS for sai-net.cuhk.edu.cn resolves to the server's LAN address.
+http://sai-net.cuhk.edu.cn {
+	# Enforce the HTTPS canonical URL while keeping the same host and path.
+	redir https://{host}{uri} permanent
+}
+
+# Internal HTTPS. Caddy's internal CA is used because this hostname is not
+# published in public DNS; clients must trust Caddy's root certificate.
+https://sai-net.cuhk.edu.cn {
+	tls internal
+	reverse_proxy iuin-gateway:8065 {
+		# The hardened gateway only accepts its bound LAN host. Keep the public
+		# browser Host at Caddy, and send the gateway the Host it validates.
+		header_up Host 10.22.111.16:8065
+	}
+}
