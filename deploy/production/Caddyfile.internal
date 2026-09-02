@@ -9,6 +9,16 @@ http://sai-net.cuhk.edu.cn {
 # published in public DNS; clients must trust Caddy's root certificate.
 https://sai-net.cuhk.edu.cn {
 	tls internal
+
+	# Mattermost validates the WebSocket Origin against its canonical internal
+	# SiteURL. Preserve HTTPS at the browser edge while presenting that canonical
+	# origin only to the WebSocket upstream.
+	@websocket path /api/v4/websocket
+	reverse_proxy @websocket iuin-gateway:8065 {
+		header_up Host 10.22.111.16:8065
+		header_up Origin http://10.22.111.16:8065
+	}
+
 	reverse_proxy iuin-gateway:8065 {
 		# The hardened gateway only accepts its bound LAN host. Keep the public
 		# browser Host at Caddy, and send the gateway the Host it validates.
