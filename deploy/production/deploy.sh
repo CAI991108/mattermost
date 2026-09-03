@@ -4,27 +4,34 @@ set -Eeuo pipefail
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
 source "$SCRIPT_DIR/lib.sh"
+
+prebuild_only=false
+resume_superseded_deploy=false
+case $# in
+    0) ;;
+    1)
+        case "$1" in
+            --prebuild-only) prebuild_only=true ;;
+            --resume-superseded-deploy) resume_superseded_deploy=true ;;
+            *) die "unsupported deployment argument: $1" ;;
+        esac
+        ;;
+    *)
+        die "usage: $0 [--prebuild-only|--resume-superseded-deploy]"
+        ;;
+esac
+
 require_root
-if [[ "${IUIN_MAINTENANCE_SUPERVISED:-0}" != 1 ]]; then
+if [[ "$prebuild_only" != true && "${IUIN_MAINTENANCE_SUPERVISED:-0}" != 1 ]]; then
     run_supervised_maintenance iuin-deploy "$SCRIPT_DIR/deploy.sh" "$@"
     exit $?
 fi
 load_env
 require_compose
 require_repo
+validate_installed_gateway_tls
 
-resume_superseded_deploy=false
-case $# in
-    0) ;;
-    1)
-        [[ "$1" == --resume-superseded-deploy ]] \
-            || die "unsupported deployment argument: $1"
-        resume_superseded_deploy=true
-        ;;
-    *)
-        die "usage: $0 [--resume-superseded-deploy]"
-        ;;
-esac
+fence_specs=(tcp:80 tcp:443 tcp:8025 tcp:8065 tcp:8443 udp:8443)
 superseded_marker_archive=
 
 legacy_compat_name=1101c2a4a3470c5155c2e149c5267ceac573a6f2-6a7a6e1244ab44a17e06adcfc127ccec
@@ -147,7 +154,7 @@ if [[ -e "$legacy_compat_dir" || -L "$legacy_compat_dir" ]]; then
 elif current_runtime_requires_legacy_compat; then
     die "legacy runtime requires its fingerprint-pinned compatibility bundle; run bootstrap.sh"
 fi
-if [[ -e "$DATA_ROOT/backups/.backup-in-progress" \
+if [[ "$prebuild_only" != true ]] && [[ -e "$DATA_ROOT/backups/.backup-in-progress" \
     || -e "$DATA_ROOT/backups/.deploy-in-progress" \
     || -e "$DATA_ROOT/backups/.restore-in-progress" ]]; then
     log "resolving an interrupted maintenance marker before any deployment change"
@@ -174,14 +181,16 @@ cleanup() {
     [[ -z "$activation_link_tmp" ]] || rm -f -- "$activation_link_tmp"
     [[ -z "$activation_staging" || ! -d "$activation_staging" ]] || rm -rf -- "$activation_staging"
     [[ -z "$build_context_archive" ]] || rm -f -- "$build_context_archive"
-    if (( rc != 0 )) && [[ "$deployment_complete" != true ]]; then
+    if [[ "$prebuild_only" != true ]] && (( rc != 0 )) \
+        && [[ "$deployment_complete" != true ]]; then
         if [[ -e "$deploy_marker" ]]; then
             log "deployment failed; invoking persistent container recovery"
             flock -u 8 >/dev/null 2>&1 || true
             systemctl start iuin-backup-recover.service || \
                 log "deployment recovery failed; marker retained at $deploy_marker"
         fi
-    elif (( rc != 0 )) && [[ "$deployment_complete" == true ]]; then
+    elif [[ "$prebuild_only" != true ]] && (( rc != 0 )) \
+        && [[ "$deployment_complete" == true ]]; then
         log "post-activation finalization failed; invoking recovery only for stale fence cleanup"
         flock -u 8 >/dev/null 2>&1 || true
         systemctl start iuin-backup-recover.service \
@@ -255,7 +264,7 @@ first_rule_is_jump() {
 }
 
 chain_has_exact_fence_targets() {
-    local chain=$1 targets
+    local chain=$1 targets expected
     targets=$(iptables -w -S "$chain" 2>/dev/null | awk '
         $1 == "-A" {
             target = ""
@@ -265,7 +274,9 @@ chain_has_exact_fence_targets() {
             print target
         }
     ') || return 1
-    [[ "$targets" == $'DROP\nDROP\nDROP\nDROP\nRETURN' ]]
+    printf -v expected 'DROP\n%.0s' "${fence_specs[@]}"
+    expected+=RETURN
+    [[ "$targets" == "$expected" ]]
 }
 
 maintenance_fence_complete() {
@@ -276,7 +287,7 @@ maintenance_fence_complete() {
     first_rule_is_jump OUTPUT "$maintenance_output_chain" || return 1
     chain_has_exact_fence_targets "$maintenance_forward_chain" || return 1
     chain_has_exact_fence_targets "$maintenance_output_chain" || return 1
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -C "$maintenance_forward_chain" -p "$protocol" \
@@ -301,7 +312,7 @@ apply_maintenance_fence() {
             || iptables -w -n -L "$chain" >/dev/null 2>&1 || return 1
         iptables -w -F "$chain" || return 1
     done
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -A "$maintenance_forward_chain" -p "$protocol" \
@@ -849,12 +860,28 @@ log "building the digest-pinned Nginx gateway from the tracked commit archive"
 verify_build_context_archive || die "tracked build context archive changed before the gateway build"
 docker buildx build --pull --load \
     --tag "$gateway_image" \
+    --secret "id=gateway_tls_certificate,src=$TLS_CERT_DIR/fullchain.pem" \
+    --secret "id=gateway_tls_private_key,src=$TLS_CERT_DIR/privkey.pem" \
     --file deploy/production/Dockerfile.gateway - < "$build_context_archive"
 
 repo_still_matches_build \
     || die "repository changed during image builds; refusing to enter maintenance"
 verify_build_context_archive \
     || die "tracked build context archive changed before entering maintenance"
+
+if [[ "$prebuild_only" == true ]]; then
+    log "prebuild complete; no maintenance marker, fence, or resident container was modified"
+    exit 0
+fi
+
+gateway_port_conflicts=$(docker ps --format '{{.ID}}\t{{.Names}}\t{{.Ports}}' \
+    | awk -v bind_address="$BIND_ADDRESS" -f "$SCRIPT_DIR/gateway-port-conflicts.awk") \
+    || die "failed to inspect host port ownership"
+[[ -z "$gateway_port_conflicts" ]] \
+    || die "host ports 80/443 are already owned by another container: ${gateway_port_conflicts//$'\n'/, }"
+repo_still_matches_build \
+    || die "repository changed during port ownership validation; refusing to enter maintenance"
+
 write_deploy_marker preparing
 apply_maintenance_fence
 for service in postgres minio mailpit iuin-server gateway; do

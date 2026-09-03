@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+fence_specs=(tcp:80 tcp:443 tcp:8025 tcp:8065 tcp:8443 udp:8443)
+
 : "${COMPOSE_PROJECT_NAME:=iuin}"
 early_fail_close_handled=false
 legacy_commit=1101c2a4a3470c5155c2e149c5267ceac573a6f2
@@ -99,7 +101,7 @@ first_rule_is_jump() {
 }
 
 chain_has_exact_fence_targets() {
-    local chain=$1 targets
+    local chain=$1 targets expected
     targets=$(iptables -w -S "$chain" 2>/dev/null | awk '
         $1 == "-A" {
             target = ""
@@ -109,7 +111,9 @@ chain_has_exact_fence_targets() {
             print target
         }
     ') || return 1
-    [[ "$targets" == $'DROP\nDROP\nDROP\nDROP\nRETURN' ]]
+    printf -v expected 'DROP\n%.0s' "${fence_specs[@]}"
+    expected+=RETURN
+    [[ "$targets" == "$expected" ]]
 }
 
 restore_fence_complete() {
@@ -120,7 +124,7 @@ restore_fence_complete() {
     first_rule_is_jump OUTPUT "$restore_output_chain" || return 1
     chain_has_exact_fence_targets "$restore_fence_chain" || return 1
     chain_has_exact_fence_targets "$restore_output_chain" || return 1
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -C "$restore_fence_chain" -p "$protocol" \
@@ -161,7 +165,7 @@ apply_restore_fence() {
             || iptables -w -n -L "$chain" >/dev/null 2>&1 || return 1
         iptables -w -F "$chain" || return 1
     done
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -A "$restore_fence_chain" -p "$protocol" \

@@ -2,7 +2,7 @@
 
 This directory deploys the IUIN Mattermost fork as five long-running containers:
 
-- `iuin-gateway`: an independent, digest-pinned Nginx reverse proxy. It currently serves plain HTTP at `http://10.22.111.16:8065`; certificate installation and TLS enablement are deliberately deferred.
+- `iuin-gateway`: an independent, digest-pinned Nginx reverse proxy that terminates TLS for `https://sai-net.cuhk.edu.cn` and redirects port 80 to HTTPS.
 - `iuin-server`: Team Edition built from this repository at the checked-out v11.8.3-based source, with the signed Calls v1.11.5 plugin bundled.
 - `iuin-postgres`: PostgreSQL 17.10, reachable only on the private Compose network.
 - `iuin-minio`: MinIO built from the fixed, security-patched `RELEASE.2025-10-15T17-29-55Z` source commit, reachable only on the private Compose network.
@@ -12,13 +12,13 @@ This directory deploys the IUIN Mattermost fork as five long-running containers:
 
 ## Security model
 
-Only the Nginx gateway on `10.22.111.16:8065/tcp`, the Mailpit Web UI/API on `10.22.111.16:8025/tcp`, and integrated Calls media on `10.22.111.16:8443/tcp+udp` are published. The `iuin-server` port 8065 is exposed only to Nginx on their internal Compose Web network; it has no host port mapping. PostgreSQL, both MinIO ports, and SMTP port 1025 are never published. Mattermost reaches SMTP as `mailpit:1025` across a dedicated internal Compose network; Mailpit binds SMTP only to the fixed private address `172.30.0.2`, not to its UI interface. Docker requires a gateway-backed network for a host port mapping, so Nginx and Mailpit each have a separate publishing bridge in addition to their private service network. IP masquerading is disabled on both publishing bridges, the two services never share one, `IUIN-FILTER` drops the original direction of every connection initiated from either bridge, and the host INPUT policy blocks both bridges; published-port replies remain valid while Nginx and Mailpit cannot use those bridges to reach the host, LAN, or Internet. No relay or forwarding configuration is present. The same `IUIN-FILTER` chain, reached from `DOCKER-USER`, accepts the published ports only from `10.0.0.0/8` arriving on `enp65s0f0`. A required pre-Docker systemd unit installs these fail-closed rules before Docker may restart `unless-stopped` containers; any persistent backup, deploy, or restore marker also installs an ingress and host-output maintenance fence before Docker starts. Bootstrap atomically disables Docker `live-restore` and direct container routing while preserving all other daemon settings, so stopping Docker remains a valid last-resort isolation mechanism and container IPs cannot bypass the published-port policy. The installer never flushes `DOCKER-USER`, changes UFW, or manages unrelated firewall rules.
+Only the Nginx gateway on `10.22.111.16:80/tcp` and `10.22.111.16:443/tcp`, the Mailpit Web UI/API on `10.22.111.16:8025/tcp`, and integrated Calls media on `10.22.111.16:8443/tcp+udp` are published. The `iuin-server` port 8065 is exposed only to Nginx on their internal Compose Web network; it has no host port mapping. PostgreSQL, both MinIO ports, and SMTP port 1025 are never published. Mattermost reaches SMTP as `mailpit:1025` across a dedicated internal Compose network; Mailpit binds SMTP only to the fixed private address `172.30.0.2`, not to its UI interface. Docker requires a gateway-backed network for a host port mapping, so Nginx and Mailpit each have a separate publishing bridge in addition to their private service network. IP masquerading is disabled on both publishing bridges, the two services never share one, `IUIN-FILTER` drops the original direction of every connection initiated from either bridge, and the host INPUT policy blocks both bridges; published-port replies remain valid while Nginx and Mailpit cannot use those bridges to reach the host, LAN, or Internet. No relay or forwarding configuration is present. The same `IUIN-FILTER` chain, reached from `DOCKER-USER`, accepts the published ports only from `10.0.0.0/8` arriving on `enp65s0f0`; HTTPS and Calls are also reachable from the private WireGuard interface when it exists. A required pre-Docker systemd unit installs these fail-closed rules before Docker may restart `unless-stopped` containers; any persistent backup, deploy, or restore marker also installs an ingress and host-output maintenance fence before Docker starts. Bootstrap atomically disables Docker `live-restore` and direct container routing while preserving all other daemon settings, so stopping Docker remains a valid last-resort isolation mechanism and container IPs cannot bypass the published-port policy. The installer never flushes `DOCKER-USER`, changes UFW, or manages unrelated firewall rules.
 
 Secrets are generated under `/srv/iuin/secrets`, are never printed, and are ignored by Git. Mattermost gets separate least-privilege MinIO credentials rather than the MinIO root credentials. Mailpit receives only a SHA-512 crypt password hash; its recoverable UI password remains root-only on the host. Open server registration is disabled while administrator-created and invited users remain supported.
 
 The Desktop App landing page is disabled in the immutable container configuration. A new anonymous browser session therefore skips the one-time app-versus-browser choice and proceeds directly to `/login`.
 
-The Nginx gateway currently uses plain HTTP on a trusted LAN. Install the certificate and enable TLS on this existing gateway before exposing it outside that LAN. Until then, Mattermost credentials and sessions, Mailpit's HTTP Basic credentials, captured message bodies, invitation links, and password-reset links are not encrypted on the wire and can be observed or modified by a hostile system on the same network. Treat the configured `10.0.0.0/8` as trusted, do not reuse the generated Mailpit password, and rotate both Mailpit and administrator credentials after TLS is introduced. Modern browsers also require a secure HTTPS context for microphone and screen-capture APIs, so browser-based Calls may be unavailable over this temporary HTTP URL even though the media service is correctly listening; the desktop client is the practical interim option. Integrated Calls advertises `10.22.111.16` and has no TURN service, so it is intentionally LAN-only.
+The TLS certificate and private key live outside the repository under `/srv/iuin/tls`, owned by `root:iuin-tls` with mode `0440`, and are mounted read-only into Nginx. The non-root gateway receives that dedicated group as its only additional file-access group; unrelated host service accounts cannot read the key. The private key is supplied to the BuildKit syntax check as a build secret and is never copied into an image layer. `deploy.sh` refuses to enter maintenance unless the files form a trusted chain, match each other, cover `sai-net.cuhk.edu.cn`, and remain valid for at least seven days. Integrated Calls still has no TURN service, so its advertised media paths remain private-network-only.
 
 ## First deployment
 
@@ -26,12 +26,35 @@ Run from the repository root:
 
 ```bash
 sudo deploy/production/bootstrap.sh
-sudo deploy/production/deploy.sh
 ```
 
 `bootstrap.sh` is idempotent. It installs Docker only when missing, creates persistent directories, generates only missing secrets, preserves existing Docker daemon settings except for requiring `live-restore=false`, installs both the required pre-Docker firewall gate and post-Docker policy refresh, and validates Compose. It never rotates an existing non-empty secret. If the pre-Docker gate cannot be applied, bootstrap stops Docker rather than leave published ports fail-open.
 
 Review `deploy/production/.env` before deployment if the address, interface, LAN range, resource limits, administrator identity, or data root differ. This file is mode `0600` and contains no passwords.
+
+Install or renew the gateway certificate before deploying. The certificate file must contain the leaf first followed by its intermediate chain:
+
+```bash
+sudo deploy/production/install-gateway-tls.sh /secure/path/fullchain.pem /secure/path/privkey.pem
+```
+
+The installer validates the trust chain, hostname, expiry, and public-key match before replacing the two runtime files. Restarting or redeploying the gateway is required after a renewal because Docker bind mounts retain the mounted file inode.
+
+For the one-time cutover from the legacy Caddy edge, prepare every image while Caddy still owns ports 80 and 443, then resolve and verify the exact legacy container before stopping it:
+
+```bash
+sudo deploy/production/deploy.sh --prebuild-only
+sudo docker ps --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.Ports}}'
+read -r -p 'Paste the exact verified Caddy container ID: ' legacy_edge_id
+sudo docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{.HostConfig.PortBindings}}' "$legacy_edge_id"
+sudo docker stop "$legacy_edge_id"
+if ! sudo deploy/production/deploy.sh; then
+    sudo docker start "$legacy_edge_id"
+    exit 1
+fi
+```
+
+Do not derive `legacy_edge_id` from an unreviewed port-only query: another container may legitimately publish a loopback or unrelated-interface port. `--prebuild-only` validates the repository, runtime prerequisites, Compose configuration, pinned pulls, all three builds, and final repository integrity without creating maintenance markers or fences, changing resident containers, or requiring ports 80 and 443 to be free. The normal deployment repeats the image commands against the warm local cache, checks exact port ownership immediately before maintenance, and still fails closed. If activation fails, restart the verified legacy edge as shown above; never have `deploy.sh` stop an unidentified foreign container automatically.
 
 The initial administrator is `litangchao` (`123090284@link.cuhk.edu.cn`). Its generated password remains only at:
 
@@ -67,7 +90,7 @@ sudo docker compose --project-directory deploy/production --env-file deploy/prod
 sudo docker compose --project-directory deploy/production --env-file deploy/production/.env -f deploy/production/compose.yaml logs --tail 200 gateway
 sudo docker compose --project-directory deploy/production --env-file deploy/production/.env -f deploy/production/compose.yaml logs --tail 200 iuin-server
 sudo docker inspect --format "{{.State.Health.Status}}" iuin-gateway
-curl -fsS http://10.22.111.16:8065/api/v4/system/ping
+curl -fsS https://sai-net.cuhk.edu.cn/api/v4/system/ping
 ```
 
 `smtp-test.sh` opens a short-lived administrator session, calls Mattermost's ordinary test-email endpoint, verifies through the authenticated Mailpit API that a new test message with the exact test subject and configured From, Reply-To, and recipient addresses was captured, and requires successful logout before reporting success. It never creates a password-recovery token, prints only the captured message ID, and does not deliver anything externally. If the administrator has changed the initial password, this diagnostic requires the root-only `admin_initial_password` secret to be updated first.

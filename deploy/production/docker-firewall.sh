@@ -17,6 +17,7 @@ mail_ui_bridge=br-iuin-mailui
 web_bridge=br-iuin-web
 gateway_publish_bridge=br-iuin-gwpub
 mail_bridges=("$mail_bridge")
+fence_specs=(tcp:80 tcp:443 tcp:8025 tcp:8065 tcp:8443 udp:8443)
 
 (( EUID == 0 )) || { echo "must run as root" >&2; exit 1; }
 
@@ -91,7 +92,7 @@ install_update_guards() {
             || iptables -w -I "$update_forward_chain" 1 -i "$bridge" \
                 -m conntrack --ctdir ORIGINAL -j DROP || return 1
     done
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -C "$update_forward_chain" -p "$protocol" \
@@ -157,7 +158,7 @@ first_rule_is_jump() {
 }
 
 chain_has_exact_fence_targets() {
-    local chain_name=$1 targets
+    local chain_name=$1 targets expected
     targets=$(iptables -w -S "$chain_name" 2>/dev/null | awk '
         $1 == "-A" {
             target = ""
@@ -167,14 +168,16 @@ chain_has_exact_fence_targets() {
             print target
         }
     ') || return 1
-    [[ "$targets" == $'DROP\nDROP\nDROP\nDROP\nRETURN' ]]
+    printf -v expected 'DROP\n%.0s' "${fence_specs[@]}"
+    expected+=RETURN
+    [[ "$targets" == "$expected" ]]
 }
 
 maintenance_fence_payload_complete() {
     local spec protocol port
     chain_has_exact_fence_targets "$maintenance_forward_chain" || return 1
     chain_has_exact_fence_targets "$maintenance_output_chain" || return 1
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -C "$maintenance_forward_chain" -p "$protocol" \
@@ -225,7 +228,7 @@ install_maintenance_fence() {
             || iptables -w -n -L "$chain_name" >/dev/null 2>&1 || return 1
         iptables -w -F "$chain_name" || return 1
     done
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -A "$maintenance_forward_chain" -p "$protocol" \
@@ -266,9 +269,20 @@ case "$action" in
         for bridge in "$mail_ui_bridge" "$gateway_publish_bridge"; do
             iptables -w -A "$chain" -i "$bridge" -m conntrack --ctdir ORIGINAL -j DROP
         done
-        for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+        wg0_available=false
+        ip link show wg0 >/dev/null 2>&1 && wg0_available=true
+        for spec in "${fence_specs[@]}"; do
             protocol=${spec%%:*}
             port=${spec##*:}
+            # WireGuard clients use the host's LAN address for HTTPS and Calls.
+            # Keep this limited to the existing private client range; no public
+            # interface is opened here.
+            if [[ "$port" == 80 || "$port" == 443 || "$port" == 8443 ]] \
+                && [[ "$wg0_available" == true ]]; then
+                iptables -w -A "$chain" -i wg0 -s "$LAN_CIDR" \
+                    -p "$protocol" -m conntrack --ctdir ORIGINAL \
+                    --ctorigdst "$BIND_ADDRESS" --ctorigdstport "$port" -j RETURN
+            fi
             iptables -w -A "$chain" -i "$PUBLISH_INTERFACE" -s "$LAN_CIDR" \
                 -p "$protocol" -m conntrack --ctdir ORIGINAL \
                 --ctorigdst "$BIND_ADDRESS" --ctorigdstport "$port" -j RETURN

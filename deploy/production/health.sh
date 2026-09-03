@@ -8,12 +8,15 @@ require_root
 load_env
 require_compose
 require_secret mailpit_ui_password
+validate_installed_gateway_tls 0
 
 case "${1:-}" in
     '') health_mode=full ;;
     --internal) health_mode=internal ;;
     *) die "usage: sudo $0 [--internal]" ;;
 esac
+
+fence_specs=(tcp:80 tcp:443 tcp:8025 tcp:8065 tcp:8443 udp:8443)
 
 umask 077
 mailpit_curl_config=$(mktemp)
@@ -55,7 +58,7 @@ managed_jump_precedes_terminal() {
 }
 
 chain_has_exact_fence_targets() {
-    local chain=$1 targets
+    local chain=$1 targets expected
     targets=$(iptables -w -S "$chain" 2>/dev/null | awk '
         $1 == "-A" {
             target = ""
@@ -65,7 +68,9 @@ chain_has_exact_fence_targets() {
             print target
         }
     ') || return 1
-    [[ "$targets" == $'DROP\nDROP\nDROP\nDROP\nRETURN' ]]
+    printf -v expected 'DROP\n%.0s' "${fence_specs[@]}"
+    expected+=RETURN
+    [[ "$targets" == "$expected" ]]
 }
 
 mailpit_ui_password=$(tr -d '\r\n' < "$(secret_path mailpit_ui_password)")
@@ -109,6 +114,33 @@ if [[ "$health_mode" == full ]]; then
     curl --fail --silent --show-error --max-time 10 "$SITE_URL/api/v4/system/ping" \
         | jq -e '.status == "OK"' >/dev/null || failed=1
 
+    redirect_location=$(curl --silent --show-error --max-time 10 --head \
+        --resolve "$TLS_SERVER_NAME:80:$BIND_ADDRESS" \
+        --output /dev/null --write-out '%{redirect_url}' \
+        "http://$TLS_SERVER_NAME/")
+    if [[ "$redirect_location" == "https://$TLS_SERVER_NAME/" ]]; then
+        printf '%-14s %s\n' gateway-http redirected
+    else
+        printf '%-14s %s\n' gateway-http failed
+        failed=1
+    fi
+
+    installed_fingerprint=$(openssl x509 -in "$TLS_CERT_DIR/fullchain.pem" \
+        -noout -fingerprint -sha256 | cut -d= -f2)
+    presented_fingerprint=""
+    if ! presented_fingerprint=$(timeout --signal=TERM --kill-after=2s 10s \
+        openssl s_client -connect "$BIND_ADDRESS:443" \
+        -servername "$TLS_SERVER_NAME" </dev/null 2>/dev/null \
+        | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2); then
+        presented_fingerprint=""
+    fi
+    if [[ -n "$presented_fingerprint" && "$presented_fingerprint" == "$installed_fingerprint" ]]; then
+        printf '%-14s %s\n' gateway-tls verified
+    else
+        printf '%-14s %s\n' gateway-tls failed
+        failed=1
+    fi
+
     websocket_status=$(curl --http1.1 --silent --show-error --max-time 3 \
         --output /dev/null --write-out '%{http_code}' \
         --header 'Connection: Upgrade' \
@@ -144,7 +176,9 @@ else
     printf '%-14s %s\n' desktop-page failed
     failed=1
 fi
-if [[ $(docker port "$gateway_id" 8065/tcp) == "$BIND_ADDRESS:8065" ]] \
+if [[ $(docker port "$gateway_id" 8080/tcp) == "$BIND_ADDRESS:80" ]] \
+    && [[ $(docker port "$gateway_id" 8443/tcp) == "$BIND_ADDRESS:443" ]] \
+    && [[ -z "$(docker port "$gateway_id" 8065/tcp 2>/dev/null || true)" ]] \
     && [[ -z "$(docker port "$server_id" 8065/tcp 2>/dev/null || true)" ]] \
     && [[ $(docker port "$server_id" 8443/tcp) == "$BIND_ADDRESS:8443" ]] \
     && [[ $(docker port "$server_id" 8443/udp) == "$BIND_ADDRESS:8443" ]] \
@@ -194,8 +228,8 @@ else
 fi
 
 gateway_proxy_response=$(compose exec --no-TTY gateway /usr/bin/wget -q -T 5 -O - \
-    --header "Host: ${BIND_ADDRESS}:8065" \
-    http://127.0.0.1:8065/api/v4/system/ping 2>/dev/null || true)
+    --no-check-certificate --header "Host: $TLS_SERVER_NAME" \
+    https://127.0.0.1:8443/api/v4/system/ping 2>/dev/null || true)
 if printf '%s' "$gateway_proxy_response" | jq -e '.status == "OK"' >/dev/null 2>&1; then
     printf '%-14s %s\n' gateway-proxy ok
 else
@@ -335,7 +369,9 @@ else
 fi
 
 firewall_ports_ok=true
-for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+wg0_available=false
+ip link show wg0 >/dev/null 2>&1 && wg0_available=true
+for spec in "${fence_specs[@]}"; do
     protocol=${spec%%:*}
     port=${spec##*:}
     iptables -w -C IUIN-FILTER -i "$PUBLISH_INTERFACE" -s "$LAN_CIDR" \
@@ -346,6 +382,13 @@ for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
         -p "$protocol" -m conntrack --ctdir ORIGINAL \
         --ctorigdst "$BIND_ADDRESS" --ctorigdstport "$port" -j DROP \
         >/dev/null 2>&1 || firewall_ports_ok=false
+    if [[ "$port" == 80 || "$port" == 443 || "$port" == 8443 ]] \
+        && [[ "$wg0_available" == true ]]; then
+        iptables -w -C IUIN-FILTER -i wg0 -s "$LAN_CIDR" \
+            -p "$protocol" -m conntrack --ctdir ORIGINAL \
+            --ctorigdst "$BIND_ADDRESS" --ctorigdstport "$port" -j RETURN \
+            >/dev/null 2>&1 || firewall_ports_ok=false
+    fi
 done
 if [[ "$firewall_ports_ok" == true ]]; then
     printf '%-14s %s\n' firewall-ports lan-only
@@ -396,7 +439,7 @@ if [[ "$health_mode" == internal ]]; then
     [[ $(first_jump_target OUTPUT) == IUIN-RESTORE-OUT ]] || maintenance_fence_ok=false
     chain_has_exact_fence_targets IUIN-RESTORE || maintenance_fence_ok=false
     chain_has_exact_fence_targets IUIN-RESTORE-OUT || maintenance_fence_ok=false
-    for spec in tcp:8025 tcp:8065 tcp:8443 udp:8443; do
+    for spec in "${fence_specs[@]}"; do
         protocol=${spec%%:*}
         port=${spec##*:}
         iptables -w -C IUIN-RESTORE -p "$protocol" \

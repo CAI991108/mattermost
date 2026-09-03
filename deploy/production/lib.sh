@@ -33,7 +33,9 @@ load_env() {
     : "${BIND_ADDRESS:=10.22.111.16}"
     : "${PUBLISH_INTERFACE:=enp65s0f0}"
     : "${LAN_CIDR:=10.0.0.0/8}"
-    : "${SITE_URL:=http://10.22.111.16:8065}"
+    : "${SITE_URL:=https://sai-net.cuhk.edu.cn}"
+    : "${TLS_CERT_DIR:=$DATA_ROOT/tls}"
+    : "${TLS_READER_GID:=3101}"
     : "${SMTP_UI_URL:=http://10.22.111.16:8025}"
     : "${SMTP_HOST:=mailpit}"
     : "${SMTP_PORT:=1025}"
@@ -57,10 +59,21 @@ load_env() {
     : "${BACKUP_RETENTION_DAYS:=14}"
 
     [[ "$DATA_ROOT" == /* ]] || die "DATA_ROOT must be an absolute path"
+    DATA_ROOT=$(realpath -m -- "$DATA_ROOT")
+    TLS_CERT_DIR=$(realpath -m -- "$TLS_CERT_DIR")
     [[ "$COMPOSE_PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "invalid COMPOSE_PROJECT_NAME"
     [[ "$BIND_ADDRESS" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "invalid BIND_ADDRESS"
     [[ "$PUBLISH_INTERFACE" =~ ^[[:alnum:]_.:-]+$ ]] || die "invalid PUBLISH_INTERFACE"
     [[ "$LAN_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || die "invalid LAN_CIDR"
+    [[ "$SITE_URL" =~ ^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+        || die "SITE_URL must be a lowercase HTTPS origin without a port or path"
+    TLS_SERVER_NAME=${SITE_URL#https://}
+    [[ "$TLS_SERVER_NAME" == *.* ]] || die "SITE_URL must contain a fully-qualified hostname"
+    [[ "$TLS_CERT_DIR" == /* && "$TLS_CERT_DIR" != "$DATA_ROOT" \
+        && "$TLS_CERT_DIR" == "$DATA_ROOT/"* ]] \
+        || die "TLS_CERT_DIR must be a directory below DATA_ROOT"
+    [[ "$TLS_READER_GID" =~ ^[1-9][0-9]{2,4}$ ]] \
+        || die "TLS_READER_GID must be a numeric system group ID"
     [[ "$POSTGRES_DB" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || die "invalid POSTGRES_DB"
     [[ "$POSTGRES_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || die "invalid POSTGRES_USER"
     [[ "$MINIO_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die "invalid MINIO_BUCKET"
@@ -84,6 +97,75 @@ load_env() {
     [[ "$MAILPIT_MAX_MESSAGE_SIZE" =~ ^[1-9][0-9]*$ ]] || die "invalid MAILPIT_MAX_MESSAGE_SIZE"
     [[ "$MAILPIT_SMTP_MAX_RECIPIENTS" =~ ^[1-9][0-9]*$ ]] || die "invalid MAILPIT_SMTP_MAX_RECIPIENTS"
     [[ "$BACKUP_RETENTION_DAYS" =~ ^[0-9]+$ ]] || die "invalid BACKUP_RETENTION_DAYS"
+}
+
+ensure_gateway_tls_group() {
+    local group_entry existing_gid
+    group_entry=$(getent group iuin-tls || true)
+    if [[ -n "$group_entry" ]]; then
+        existing_gid=$(cut -d: -f3 <<< "$group_entry")
+        [[ "$existing_gid" == "$TLS_READER_GID" ]] \
+            || die "iuin-tls group uses GID $existing_gid instead of $TLS_READER_GID"
+        return
+    fi
+    [[ -z "$(getent group "$TLS_READER_GID" || true)" ]] \
+        || die "TLS_READER_GID $TLS_READER_GID is already assigned to another host group"
+    groupadd --system --gid "$TLS_READER_GID" iuin-tls
+}
+
+validate_gateway_tls_material() {
+    local certificate=$1 private_key=$2 minimum_validity_seconds=${3:-604800}
+    # The optional trust-store argument is for isolated behavior tests. Production
+    # callers deliberately use the host CA bundle default rather than configuration.
+    local trust_store=${4:-/etc/ssl/certs/ca-certificates.crt}
+    local certificate_public_key private_public_key certificate_count
+    [[ -f "$certificate" && ! -L "$certificate" ]] \
+        || die "TLS certificate chain must be a regular file: $certificate"
+    [[ -f "$private_key" && ! -L "$private_key" ]] \
+        || die "TLS private key must be a regular file: $private_key"
+    [[ "$minimum_validity_seconds" =~ ^[0-9]+$ ]] \
+        || die "TLS minimum validity must be a non-negative number of seconds"
+    [[ -f "$trust_store" ]] || die "TLS trust store must be a regular file: $trust_store"
+
+    certificate_count=$(grep -c '^-----BEGIN CERTIFICATE-----$' "$certificate" || true)
+    (( certificate_count >= 2 )) || die "TLS certificate file must include the leaf and intermediate chain"
+    openssl x509 -in "$certificate" -noout >/dev/null \
+        || die "invalid TLS certificate chain"
+    openssl pkey -in "$private_key" -noout -check >/dev/null 2>&1 \
+        || die "invalid TLS private key"
+    openssl x509 -in "$certificate" -noout -checkend "$minimum_validity_seconds" >/dev/null \
+        || die "TLS certificate expires before the required minimum validity (${minimum_validity_seconds}s)"
+    openssl verify -purpose sslserver -verify_hostname "$TLS_SERVER_NAME" \
+        -CAfile "$trust_store" -untrusted "$certificate" "$certificate" >/dev/null \
+        || die "TLS certificate chain is not trusted for $TLS_SERVER_NAME"
+
+    certificate_public_key=$(openssl x509 -in "$certificate" -pubkey -noout \
+        | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')
+    private_public_key=$(openssl pkey -in "$private_key" -pubout -outform DER 2>/dev/null \
+        | sha256sum | awk '{print $1}')
+    [[ -n "$certificate_public_key" && "$certificate_public_key" == "$private_public_key" ]] \
+        || die "TLS certificate and private key do not match"
+}
+
+validate_installed_gateway_tls_metadata() {
+    local certificate="$TLS_CERT_DIR/fullchain.pem" private_key="$TLS_CERT_DIR/privkey.pem" path
+    [[ -d "$TLS_CERT_DIR" && ! -L "$TLS_CERT_DIR" \
+        && $(stat --format '%u:%g:%a' "$TLS_CERT_DIR") == "0:$TLS_READER_GID:750" ]] \
+        || die "TLS_CERT_DIR must be root:iuin-tls mode 0750"
+    for path in "$certificate" "$private_key"; do
+        [[ $(stat --format '%u:%g:%a:%h' "$path" 2>/dev/null) \
+            == "0:$TLS_READER_GID:440:1" ]] \
+            || die "installed TLS file must be root:iuin-tls mode 0440 with one hard link: $path"
+    done
+}
+
+validate_installed_gateway_tls() {
+    local minimum_validity_seconds=${1:-604800}
+    local trust_store=${2:-/etc/ssl/certs/ca-certificates.crt}
+    local certificate="$TLS_CERT_DIR/fullchain.pem" private_key="$TLS_CERT_DIR/privkey.pem"
+    validate_installed_gateway_tls_metadata
+    validate_gateway_tls_material \
+        "$certificate" "$private_key" "$minimum_validity_seconds" "$trust_store"
 }
 
 # Print the resident services encoded by a strict immutable deployment

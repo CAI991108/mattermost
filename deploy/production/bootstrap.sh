@@ -92,6 +92,7 @@ else
 fi
 load_env
 require_repo
+ensure_gateway_tls_group
 
 log "creating persistent directories below $DATA_ROOT"
 install -d -m 0750 -o root -g root "$DATA_ROOT"
