@@ -101,6 +101,8 @@ describe('components/post_view/ChannelIntroMessages', () => {
             expect(beginningHeading).toBeInTheDocument();
             expect(beginningHeading).toHaveClass('channel-intro__title');
 
+            expect(screen.queryByLabelText('Set header')).not.toBeInTheDocument();
+            expect(screen.queryByText('Notifications')).not.toBeInTheDocument();
             expect(screen.queryByText('This is the start of test channel. Any team member can join and read this channel.')).not.toBeInTheDocument();
         });
     });
@@ -138,10 +140,7 @@ describe('components/post_view/ChannelIntroMessages', () => {
 
             expect(screen.queryByText('This is the start of your group message history with these teammates. ', {exact: false})).not.toBeInTheDocument();
 
-            const headerDialog = screen.getByLabelText('Set header');
-            expect(headerDialog).toBeInTheDocument();
-            expect(headerDialog).toHaveTextContent('Set header');
-            expect(headerDialog).toHaveClass('action-button');
+            expect(screen.queryByLabelText('Set header')).not.toBeInTheDocument();
 
             // one for user1 and one for guest
 
@@ -153,8 +152,7 @@ describe('components/post_view/ChannelIntroMessages', () => {
             expect(image[1]).toHaveAttribute('src', '/api/v4/users/guest1/image?_=0');
             expect(image[1]).toHaveAttribute('loading', 'lazy');
 
-            const notificationPreferencesButton = screen.getByText('Notifications');
-            expect(notificationPreferencesButton).toBeInTheDocument();
+            expect(screen.queryByText('Notifications')).not.toBeInTheDocument();
         });
     });
 

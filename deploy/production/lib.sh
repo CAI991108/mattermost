@@ -16,6 +16,15 @@ log() {
     printf '[iuin] %s\n' "$*"
 }
 
+calls_bundle_proxy_path() {
+    local path=$1
+
+    if [[ "$path" == /static/* && "$path" != /static/plugins/* ]]; then
+        path="/static/plugins/${path#/static/}"
+    fi
+    printf '%s\n' "$path"
+}
+
 require_root() {
     (( EUID == 0 )) || die "run this command as root (sudo $0)"
 }

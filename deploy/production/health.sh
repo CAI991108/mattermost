@@ -236,6 +236,32 @@ else
     printf '%-14s %s\n' gateway-proxy failed
     failed=1
 fi
+
+calls_plugins_response=$(compose exec --no-TTY gateway /usr/bin/wget -q -T 5 -O - \
+    --no-check-certificate --header "Host: $TLS_SERVER_NAME" \
+    https://127.0.0.1:8443/api/v4/plugins/webapp 2>/dev/null || true)
+calls_bundle_path=$(printf '%s' "$calls_plugins_response" | jq -er \
+    '.[] | select(.id == "com.mattermost.calls") | .webapp.bundle_path' 2>/dev/null || true)
+calls_bundle_path=$(calls_bundle_proxy_path "$calls_bundle_path")
+# shellcheck disable=SC2016  # The script is evaluated inside the gateway container.
+if [[ "$calls_bundle_path" =~ ^/static/plugins/com\.mattermost\.calls/[A-Za-z0-9._-]+\.js$ ]] \
+    && compose exec --no-TTY gateway /bin/sh -c '
+        bundle_file=$(mktemp /tmp/iuin-calls-bundle.XXXXXX) || exit 1
+        trap '\''rm -f -- "$bundle_file"'\'' EXIT
+        /usr/bin/wget -q -T 15 -O "$bundle_file" --no-check-certificate \
+            --header "Host: $2" "https://127.0.0.1:8443$1" \
+            && awk '\''
+                index($0, "共享屏幕") { translated = 1 }
+                index($0, "开始介绍") { stale = 1 }
+                END { exit !(translated && !stale) }
+            '\'' "$bundle_file"
+    ' calls-label-check "$calls_bundle_path" "$TLS_SERVER_NAME"; then
+    printf '%-14s %s\n' calls-label translated
+else
+    printf '%-14s %s\n' calls-label failed
+    failed=1
+fi
+
 if compose exec --no-TTY gateway /usr/bin/wget -q -T 3 -O /dev/null \
     http://1.1.1.1 >/dev/null 2>&1; then
     printf '%-14s %s\n' gateway-egress exposed

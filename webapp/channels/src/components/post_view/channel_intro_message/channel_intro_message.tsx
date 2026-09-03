@@ -4,7 +4,7 @@
 import React from 'react';
 import {FormattedDate, FormattedMessage, defineMessages} from 'react-intl';
 
-import {BellRingOutlineIcon, GlobeIcon, PencilOutlineIcon, LockOutlineIcon} from '@mattermost/compass-icons/components';
+import {GlobeIcon, LockOutlineIcon} from '@mattermost/compass-icons/components';
 import type {Channel, ChannelMembership} from '@mattermost/types/channels';
 import type {UserProfile as UserProfileType} from '@mattermost/types/users';
 
@@ -13,11 +13,9 @@ import {NotificationLevel} from 'mattermost-redux/constants/channels';
 import {isChannelMuted} from 'mattermost-redux/utils/channel_utils';
 
 import AddGroupsToTeamModal from 'components/add_groups_to_team_modal';
-import ChannelNotificationsModal from 'components/channel_notifications_modal';
 import ChannelIntroPrivateSvg from 'components/common/svg_images_components/channel_intro_private_svg';
 import ChannelIntroPublicSvg from 'components/common/svg_images_components/channel_intro_public_svg';
 import ChannelIntroTownSquareSvg from 'components/common/svg_images_components/channel_intro_town_square_svg';
-import EditChannelHeaderModal from 'components/edit_channel_header_modal';
 import ChannelPermissionGate from 'components/permissions_gates/channel_permission_gate';
 import TeamPermissionGate from 'components/permissions_gates/team_permission_gate';
 import ProfilePicture from 'components/profile_picture';
@@ -94,7 +92,7 @@ export default class ChannelIntroMessage extends React.PureComponent<Props> {
         if (channel.type === Constants.DM_CHANNEL) {
             return createDMIntroMessage(channel, centeredIntro, currentUser, isMobileView, teammate, teammateName);
         } else if (channel.type === Constants.GM_CHANNEL) {
-            return createGMIntroMessage(channel, centeredIntro, isMobileView, channelProfiles, currentUserId, currentUser, channelMember);
+            return createGMIntroMessage(channel, centeredIntro, isMobileView, channelProfiles, currentUserId, channelMember);
         } else if (channel.name === Constants.DEFAULT_CHANNEL) {
             return createDefaultIntroMessage(channel, centeredIntro, currentUser, isMobileView, stats, usersLimit, enableUserCreation, isReadOnly, teamIsGroupConstrained, isInManagedCategory);
         } else if (channel.name === Constants.OFFTOPIC_CHANNEL) {
@@ -154,7 +152,6 @@ function createGMIntroMessage(
     isMobileView: boolean,
     profiles: UserProfileType[],
     currentUserId: string,
-    currentUser: UserProfileType,
 
     // LZX修改，隐藏频道介绍描述文字后 channelMembership 暂无引用，保留参数以便恢复。
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -181,8 +178,7 @@ function createGMIntroMessage(
 
         const actionButtons = (
             <div className='channel-intro__actions'>
-                {createSetHeaderButton(channel)}
-                {!isMobileView && createNotificationPreferencesButton(channel, currentUser)}
+                {createSetHeaderButton()}
                 <PluggableIntroButtons channel={channel}/>
             </div>
         );
@@ -322,7 +318,7 @@ function createOffTopicIntroMessage(
     isInManagedCategory?: boolean,
 ) {
     const isPrivate = channel.type === Constants.PRIVATE_CHANNEL;
-    const children = createSetHeaderButton(channel);
+    const children = createSetHeaderButton();
     const totalUsers = stats.total_users_count;
     const inviteUsers = totalUsers < usersLimit;
 
@@ -360,7 +356,6 @@ function createOffTopicIntroMessage(
         actionButtons = (
             <div className='channel-intro__actions'>
                 {setHeaderButton}
-                {createNotificationPreferencesButton(channel, currentUser)}
             </div>
         );
     }
@@ -413,7 +408,7 @@ function createDefaultIntroMessage(
 
     if (!isReadOnly) {
         pluginButtons = <PluggableIntroButtons channel={channel}/>;
-        const children = createSetHeaderButton(channel);
+        const children = createSetHeaderButton();
         if (children) {
             setHeaderButton = (
                 <ChannelPermissionGate
@@ -476,7 +471,6 @@ function createDefaultIntroMessage(
         actionButtons = (
             <div className='channel-intro__actions'>
                 {setHeaderButton}
-                {createNotificationPreferencesButton(channel, currentUser)}
                 {teamIsGroupConstrained && pluginButtons}
             </div>
         );
@@ -636,7 +630,7 @@ function createStandardIntroMessage(
     const isPrivate = channel.type === Constants.PRIVATE_CHANNEL;
     let setHeaderButton = null;
     let actionButtons = null;
-    const children = createSetHeaderButton(channel);
+    const children = createSetHeaderButton();
     if (children) {
         setHeaderButton = (
             <ChannelPermissionGate
@@ -669,7 +663,6 @@ function createStandardIntroMessage(
             <div className='channel-intro__actions'>
                 {teamInviteLink}
                 {setHeaderButton}
-                {!isMobileView && createNotificationPreferencesButton(channel, currentUser)}
                 <PluggableIntroButtons channel={channel}/>
             </div>
         );
@@ -699,46 +692,6 @@ function createStandardIntroMessage(
     );
 }
 
-function createSetHeaderButton(channel: Channel) {
-    const channelIsArchived = channel.delete_at !== 0;
-    if (channelIsArchived) {
-        return null;
-    }
-
-    return (
-        <ToggleModalButton
-            modalId={ModalIdentifiers.EDIT_CHANNEL_HEADER}
-            ariaLabel={Utils.localizeMessage({id: 'intro_messages.setHeader', defaultMessage: 'Set header'})}
-            className={'action-button'}
-            dialogType={EditChannelHeaderModal}
-            dialogProps={{channel}}
-        >
-            <PencilOutlineIcon
-                size={24}
-            />
-            <FormattedMessage
-                id='intro_messages.setHeader'
-                defaultMessage='Set header'
-            />
-        </ToggleModalButton>
-    );
-}
-
-function createNotificationPreferencesButton(channel: Channel, currentUser: UserProfileType) {
-    return (
-        <ToggleModalButton
-            id='channelIntroNotificationPreferencesButton'
-            modalId={ModalIdentifiers.CHANNEL_NOTIFICATIONS}
-            ariaLabel={Utils.localizeMessage({id: 'intro_messages.notificationPreferences', defaultMessage: 'Notifications'})}
-            className={'action-button'}
-            dialogType={ChannelNotificationsModal}
-            dialogProps={{channel, currentUser, focusOriginElement: 'channelIntroNotificationPreferencesButton'}}
-        >
-            <BellRingOutlineIcon size={24}/>
-            <FormattedMessage
-                id='intro_messages.notificationPreferences'
-                defaultMessage='Notifications'
-            />
-        </ToggleModalButton>
-    );
+function createSetHeaderButton() {
+    return null;
 }

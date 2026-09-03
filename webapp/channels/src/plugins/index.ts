@@ -170,11 +170,11 @@ export function loadPlugin(manifest: PluginManifest): Promise<void> {
             bundlePath = bundlePath.replace('/static/', '/static/plugins/');
         }
 
-        // The IUIN gateway applies a narrow branding override to the signed Calls bundle.
-        // Keep this revisioned query parameter in sync with that override so clients don't
-        // keep using the upstream bundle from its year-long immutable cache.
+        // The IUIN gateway applies narrow overrides to the signed Calls bundle. Use the
+        // server build hash so every deployment invalidates its year-long browser cache.
         if (manifest.id === 'com.mattermost.calls' && bundlePath) {
-            bundlePath += `${bundlePath.includes('?') ? '&' : '?'}iuin-branding=v1`;
+            const buildHash = getConfig(store.getState()).BuildHash;
+            bundlePath += `${bundlePath.includes('?') ? '&' : '?'}iuin-build=${encodeURIComponent(buildHash)}`;
         }
 
         addPluginRegisteredHandler(manifest.id, onLoad);

@@ -838,6 +838,9 @@ git -c "safe.directory=$REPO_ROOT" -C "$REPO_ROOT" archive \
     --format=tar --output="$build_context_archive" "$BUILD_HASH"
 build_context_archive_sha256=$(sha256sum "$build_context_archive" | awk '{print $1}')
 verify_build_context_archive || die "failed to create a protected tracked build context archive"
+log "validating required product customizations in the tracked deployment commit"
+"$SCRIPT_DIR/product-customizations.test.sh" "$build_context_archive" \
+    || die "tracked deployment commit is missing a required product customization"
 server_image=${SERVER_IMAGE:-iuin-server:11.8.3}
 minio_image=${MINIO_IMAGE:-iuin-minio:RELEASE.2025-10-15T17-29-55Z}
 gateway_image=${GATEWAY_IMAGE:-iuin-gateway:1.30.4}

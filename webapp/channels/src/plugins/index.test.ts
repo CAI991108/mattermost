@@ -14,6 +14,7 @@ jest.mock('stores/redux_store', () => ({
                 general: {
                     config: {
                         PluginsEnabled: 'true',
+                        BuildHash: 'test-build',
                     },
                 },
                 preferences: {
@@ -43,7 +44,7 @@ describe('loadPlugin', () => {
 
         expect(document.querySelector('#plugin_com\\.mattermost\\.calls')).toHaveAttribute(
             'src',
-            'http://localhost/static/plugins/com.mattermost.calls/calls_bundle.js?iuin-branding=v1',
+            'http://localhost/static/plugins/com.mattermost.calls/calls_bundle.js?iuin-build=test-build',
         );
 
         document.querySelector('#plugin_com\\.mattermost\\.calls')?.remove();
