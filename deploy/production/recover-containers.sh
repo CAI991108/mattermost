@@ -155,6 +155,24 @@ apply_restore_fence() {
     local spec protocol port
     iptables -w -n -L DOCKER-USER >/dev/null 2>&1 || return 1
     restore_fence_complete && return 0
+    # A policy refresh may insert IUIN-FILTER ahead of an otherwise complete
+    # maintenance fence. Only repair ordering when both fence payloads are
+    # still exact; never rewrite a partial or unknown fence in place.
+    if chain_has_exact_fence_targets "$restore_fence_chain" \
+        && chain_has_exact_fence_targets "$restore_output_chain" \
+        && iptables -w -C DOCKER-USER -j "$restore_fence_chain" >/dev/null 2>&1 \
+        && iptables -w -C OUTPUT -j "$restore_output_chain" >/dev/null 2>&1; then
+        while iptables -w -C DOCKER-USER -j "$restore_fence_chain" >/dev/null 2>&1; do
+            iptables -w -D DOCKER-USER -j "$restore_fence_chain" || return 1
+        done
+        while iptables -w -C OUTPUT -j "$restore_output_chain" >/dev/null 2>&1; do
+            iptables -w -D OUTPUT -j "$restore_output_chain" || return 1
+        done
+        iptables -w -I OUTPUT 1 -j "$restore_output_chain" || return 1
+        iptables -w -I DOCKER-USER 1 -j "$restore_fence_chain" || return 1
+        restore_fence_complete
+        return $?
+    fi
     if iptables -w -C DOCKER-USER -j "$restore_fence_chain" >/dev/null 2>&1 \
         || iptables -w -C OUTPUT -j "$restore_output_chain" >/dev/null 2>&1; then
         log "an incomplete active maintenance fence exists; refusing to flush it"
