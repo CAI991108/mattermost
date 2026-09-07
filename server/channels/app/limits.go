@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	maxUsersLimit     = 200
-	maxUsersHardLimit = 250
+	// IUIN's self-built deployment supports 2,000 enabled accounts, with an
+	// 80% warning threshold. Licensed servers retain their license seat limits.
+	maxUsersLimit     = 1600
+	maxUsersHardLimit = 2000
 )
 
 // GetServerLimits returns the server's seat/post-history limits. The license-derived

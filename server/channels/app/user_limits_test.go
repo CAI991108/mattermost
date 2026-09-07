@@ -39,7 +39,7 @@ func TestUpdateActiveWithUserLimits(t *testing.T) {
 
 			// Mock user count at hard limit
 			mockUserStore := storemocks.UserStore{}
-			mockUserStore.On("Count", mock.Anything).Return(int64(5000), nil) // At 5000 hard limit
+			mockUserStore.On("Count", mock.Anything).Return(int64(2000), nil) // At the IUIN hard limit.
 			mockStore := th.App.Srv().Store().(*storemocks.Store)
 			mockStore.On("User").Return(&mockUserStore)
 
@@ -64,7 +64,7 @@ func TestUpdateActiveWithUserLimits(t *testing.T) {
 
 			// Mock user count to exceed hard limit
 			mockUserStore := storemocks.UserStore{}
-			mockUserStore.On("Count", mock.Anything).Return(int64(6000), nil) // Over 5000 hard limit
+			mockUserStore.On("Count", mock.Anything).Return(int64(2001), nil) // Above the IUIN hard limit.
 			mockStore := th.App.Srv().Store().(*storemocks.Store)
 			mockStore.On("User").Return(&mockUserStore)
 
@@ -266,6 +266,22 @@ func TestUpdateActiveWithUserLimits(t *testing.T) {
 
 func TestCreateUserOrGuestSeatCountEnforcement(t *testing.T) {
 	mainHelper.Parallel(t)
+
+	t.Run("IUIN blocks new accounts at 2000 enabled users", func(t *testing.T) {
+		th := SetupWithStoreMock(t)
+		th.App.Srv().SetLicense(nil)
+		mockUserStore := storemocks.UserStore{}
+		mockUserStore.On("Count", mock.Anything).Return(int64(2000), nil)
+		mockStore := th.App.Srv().Store().(*storemocks.Store)
+		mockStore.On("User").Return(&mockUserStore)
+
+		createdUser, appErr := th.App.CreateUser(th.Context, &model.User{
+			Email: "capacity@example.com", Username: "capacity_test", Password: model.NewTestPassword(),
+		})
+		require.Nil(t, createdUser)
+		require.NotNil(t, appErr)
+		require.Equal(t, "api.user.create_user.user_limits.exceeded", appErr.Id)
+	})
 
 	t.Run("seat count enforced - allows user creation when under limit", func(t *testing.T) {
 		th := Setup(t).InitBasic(t)

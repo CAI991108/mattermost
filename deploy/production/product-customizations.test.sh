@@ -34,6 +34,7 @@ snapshot_paths=(
     deploy/production/health.sh
     deploy/production/lib.sh
     deploy/production/nginx.conf
+    server/channels/app/limits.go
     webapp/channels/src/components/post_view/channel_intro_message/channel_intro_message.tsx
     webapp/channels/src/plugins/index.ts
 )
@@ -72,6 +73,12 @@ nginx_config=$(<"$SNAPSHOT_ROOT/deploy/production/nginx.conf")
 plugin_loader=$(<"$SNAPSHOT_ROOT/webapp/channels/src/plugins/index.ts")
 deploy_script=$(<"$SNAPSHOT_ROOT/deploy/production/deploy.sh")
 health_script=$(<"$SNAPSHOT_ROOT/deploy/production/health.sh")
+server_limits=$(<"$SNAPSHOT_ROOT/server/channels/app/limits.go")
+
+assert_contains "$server_limits" 'maxUsersLimit     = 1600' \
+    'IUIN account warning threshold must remain 1600'
+assert_contains "$server_limits" 'maxUsersHardLimit = 2000' \
+    'IUIN account capacity must remain 2000 across rebuilds'
 
 assert_contains "$channel_intro" $'function createSetHeaderButton() {\n    return null;\n}' \
     'channel intro header action must remain disabled'
