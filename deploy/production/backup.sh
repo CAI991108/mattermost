@@ -84,8 +84,8 @@ if [[ "${IUIN_HELD_MAINTENANCE_LOCK:-0}" == 1 ]]; then
     [[ -e /proc/$$/fd/9 ]] || die "maintenance lock descriptor was not inherited"
     flock -n 9 || die "inherited maintenance lock is invalid"
 else
-    exec 9>"$DATA_ROOT/backups/.backup.lock"
-    flock -n 9 || die "another backup, restore, or deployment is running"
+    acquire_maintenance_lock "$DATA_ROOT/backups/.backup.lock" \
+        "another backup, restore, or deployment is running"
 fi
 if [[ "$SCRIPT_DIR" == /opt/iuin/deploy/releases/* ]]; then
     current_release=$(readlink -f -- "$active_runtime")
@@ -451,6 +451,8 @@ runtime_build_hash=$(docker exec "$server_id" /mattermost/bin/mattermost version
     | awk -F': ' '$1 == "Build Hash" { print $2; exit }')
 [[ "$runtime_build_hash" == "$git_commit" ]] \
     || die "running Mattermost build hash differs from the immutable deployment manifest"
+
+run_full_health_preflight "$SCRIPT_DIR/health.sh"
 
 timestamp=$(date -u +'%Y%m%dT%H%M%SZ')
 staging="$DATA_ROOT/backups/.partial-$timestamp"

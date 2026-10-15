@@ -38,7 +38,17 @@ Install or renew the gateway certificate before deploying. The certificate file 
 sudo deploy/production/install-gateway-tls.sh /secure/path/fullchain.pem /secure/path/privkey.pem
 ```
 
-The installer validates the trust chain, hostname, expiry, and public-key match before replacing the two runtime files. Restarting or redeploying the gateway is required after a renewal because Docker bind mounts retain the mounted file inode.
+Never copy or overwrite `/srv/iuin/tls/fullchain.pem` or `privkey.pem` directly. The installer validates the trust chain, hostname, expiry, and public-key match, serializes certificate replacement with backup, restore, and deployment maintenance, and atomically installs the required `root:iuin-tls` ownership and `0440` mode.
+
+For a routine renewal on an already running deployment, restart the existing gateway container so Docker remounts the newly installed file inodes, wait for its health check, and then run the immutable full-health check:
+
+```bash
+sudo docker restart iuin-gateway
+sudo timeout 5m bash -c 'until [[ $(docker inspect --format "{{.State.Health.Status}}" iuin-gateway) == healthy ]]; do sleep 3; done'
+sudo /opt/iuin/deploy/current/health.sh
+```
+
+Do not recreate the gateway container manually: the immutable deployment receipt records its exact container ID. If the installer reports that another maintenance operation holds the lock, let that operation finish and retry rather than bypassing the installer.
 
 For the one-time cutover from the legacy Caddy edge, prepare every image while Caddy still owns ports 80 and 443, then resolve and verify the exact legacy container before stopping it:
 

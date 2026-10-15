@@ -55,6 +55,15 @@ validate_material() (
     validate_gateway_tls_material "$2" "$3" "$4" "$5"
 )
 
+normalize_and_validate_material() (
+    set -Eeuo pipefail
+    # shellcheck source=lib.sh
+    source "$LIB"
+    export TLS_SERVER_NAME=$1
+    normalize_and_validate_gateway_tls_material \
+        "$2" "$3" "$test_root/normalized-fullchain.pem" "$4" "$5"
+)
+
 expect_success() {
     local description=$1
     shift
@@ -112,6 +121,7 @@ openssl_quietly req -x509 -new -newkey rsa:2048 -nodes \
 
 create_leaf long-lived 3 30
 create_leaf short-lived 4 2
+sed 's/$/\r/' "$test_root/long-lived-fullchain.pem" > "$test_root/crlf-fullchain.pem"
 openssl_quietly genpkey -algorithm RSA \
     -pkeyopt rsa_keygen_bits:2048 \
     -out "$test_root/mismatched.key"
@@ -131,6 +141,10 @@ ln -s -- "$test_root/long-lived.key" "$test_root/key-link.pem"
 expect_success 'trusted chain and hostname' \
     validate_material "$TEST_SERVER_NAME" \
     "$test_root/long-lived-fullchain.pem" "$test_root/long-lived.key" \
+    604800 "$test_root/root.crt"
+expect_success 'CRLF certificate chain after installer normalization' \
+    normalize_and_validate_material "$TEST_SERVER_NAME" \
+    "$test_root/crlf-fullchain.pem" "$test_root/long-lived.key" \
     604800 "$test_root/root.crt"
 expect_failure 'wrong hostname' \
     validate_material wrong.gateway.test \

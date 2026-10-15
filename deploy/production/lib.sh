@@ -122,6 +122,38 @@ ensure_gateway_tls_group() {
     groupadd --system --gid "$TLS_READER_GID" iuin-tls
 }
 
+normalize_pem_line_endings() {
+    local source=$1
+    [[ -f "$source" && ! -L "$source" ]] \
+        || die "PEM source must be a regular file: $source"
+    sed 's/\r$//' -- "$source"
+}
+
+normalize_and_validate_gateway_tls_material() {
+    local source_certificate=$1 private_key=$2 normalized_certificate=$3
+    local minimum_validity_seconds=${4:-604800}
+    local trust_store=${5:-/etc/ssl/certs/ca-certificates.crt}
+    [[ "$source_certificate" != "$normalized_certificate" ]] \
+        || die "normalized TLS destination must differ from its source"
+    normalize_pem_line_endings "$source_certificate" > "$normalized_certificate"
+    validate_gateway_tls_material \
+        "$normalized_certificate" "$private_key" "$minimum_validity_seconds" "$trust_store"
+}
+
+acquire_maintenance_lock() {
+    local lock_file=$1 busy_message=$2
+    exec 9>"$lock_file"
+    flock -n 9 || die "$busy_message"
+}
+
+run_full_health_preflight() {
+    local health_script=$1
+    [[ -x "$health_script" && ! -L "$health_script" ]] \
+        || die "full-health preflight must be an executable regular file: $health_script"
+    log "validating full production health before entering maintenance"
+    "$health_script"
+}
+
 validate_gateway_tls_material() {
     local certificate=$1 private_key=$2 minimum_validity_seconds=${3:-604800}
     # The optional trust-store argument is for isolated behavior tests. Production
