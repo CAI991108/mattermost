@@ -48,6 +48,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${AICC_GATEWAY_CONFIG_DIR:-/etc/aicc/gateway}
+        target: /etc/nginx/aicc
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - ${BIND_ADDRESS:-10.22.111.16}:80:8080/tcp
       - ${BIND_ADDRESS:-10.22.111.16}:443:8443/tcp

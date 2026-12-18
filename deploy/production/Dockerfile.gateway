@@ -4,9 +4,10 @@ FROM nginx:1.30.4-alpine3.24@sha256:8a4f4b94275ff59d809477799cbbaf1a7ab65ed18714
 
 COPY --chown=101:101 deploy/production/nginx.conf /etc/nginx/nginx.conf
 
-RUN /bin/mkdir -p /run/tls \
+RUN /bin/mkdir -p /run/tls /etc/nginx/aicc \
     && /bin/chown 101:101 /run/tls \
-    && /bin/chmod 0750 /run/tls
+    && /bin/chmod 0750 /run/tls \
+    && /bin/chmod 0755 /etc/nginx/aicc
 
 RUN --mount=type=secret,id=gateway_tls_certificate,target=/run/tls/fullchain.pem \
     --mount=type=secret,id=gateway_tls_private_key,target=/run/tls/privkey.pem \
